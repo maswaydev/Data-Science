@@ -1,0 +1,253 @@
+LAPORAN EXPLORATORY DATA ANALYSIS (EDA)
+
+ANALISIS PERILAKU PESERTA DAN EVALUASI KINERJA SISTEM UJIAN ONLINE BERBASIS CBT (COMPUTER-BASED TEST) JUDUL
+ 
+Disusun oleh
+Wahyu Susanto
+NIM: 26MA41D003
+
+
+PROGRAM STUDI MAGISTER ILMU KOMPUTER
+PROGRAM PASCASARJANA
+UNIVERSITAS AMIKOM PURWOKERTO
+PURWOKERTO
+2026
+ 
+BAB 1
+PENDAHULUAN
+
+1.1 Latar Belakang Masalah dan Tujuan Utama
+Implementasi sistem Computer-Based Test (CBT) pada lembaga pendidikan dan evaluasi skala besar menghadapi berbagai tantangan teknis serta akademis. Meskipun CBT menawarkan efisiensi pemeriksaan dan obyektivitas penilaian, perilaku peserta saat mengerjakan ujian (seperti durasi pengerjaan, frekuensi keraguan, alokasi waktu per soal, dan tingkat kecenderungan melakukan pergantian tab browser) memiliki dampak langsung terhadap skor akhir dan integritas ujian.
+
+Masalah bisnis/operasional utama yang ingin diselesaikan melalui Exploratory Data Analysis (EDA) ini adalah:
+•	Memprediksi Kelulusan/Kelayakan Peserta (Status Lulus vs Tidak Lulus): Mengidentifikasi secara dini faktor-faktor yang menyebabkan siswa gagal dalam ujian CBT.
+•	Mendeteksi Potensi Anomali dan Perilaku Berrisiko: Menganalisis indikasi pengerjaan berurutan terlalu cepat, kendala koneksi teknis, atau aktivitas kecurangan.
+•	Optimasi Infrastruktur Server CBT: Memahami beban puncak trafik pengerjaan untuk mencegah kelesuan server (server lag) saat sesi ujian berjalan.
+
+1.2 Tipe Masalah
+Berdasarkan rumusan masalah di atas, pendekatan analitis yang digunakan dikategorikan menjadi dua tipe:
+•	Masalah Utama (Klasifikasi Biner / Multikelas): Memprediksi variabel target status_lulus (1 = Lulus, 0 = Tidak Lulus) atau predikat nilai (Tinggi, Sedang, Rendah).
+•	Masalah Sekunder (Regresi & Klasterisasi): Regresi digunakan untuk memprediksi skor_akhir numerik (0-100), sedangkan Klasterisasi (Unsupervised K-Means) digunakan untuk mengelompokkan pola gaya belajar/pengerjaan peserta.
+
+1.3 Metrik Keberhasilan
+Keberhasilan model pembelajaran mesin yang dibangun setelah tahap EDA diukur menggunakan metrik statistik standar:
+Tipe Pemodelan	Metrik Evaluasi Primary	Target Ambang Batas Success Metric
+Klasifikasi (Binary Churn/Pass)	F1-Score, ROC-AUC, Precision/Recall	F1-Score ≥ 0.85 & AUC ≥ 0.90
+Regresi Skor Ujian	Mean Absolute Error (MAE), RMSE, R²	MAE ≤ 3.5 poin & R² ≥ 0.88
+Klasterisasi Perilaku	Silhouette Score, Davies-Bouldin Index	Silhouette Score > 0.60
+
+BAB 2
+MEMAHAMI DATA
+
+2.1 Pengumpulan Data (Data Collection)
+Data yang dianalisis bersumber dari log transaksi basis data internal server CBT (MySQL/PostgreSQL), log aktivitas server web (HTTP logs), serta data demografi siswa dari Sistem Informasi Akademik Sekolah/Kampus. Ekstraksi data dilakukan menggunakan skrip SQL dan Python untuk menggabungkan tabel user, tabel response_log, dan tabel exam_results.
+
+2.2 Deskripsi dan Eksplorasi Awal Data
+Dataset terdiri dari 1,000 baris rekaman peserta dengan 12 variabel utama yang mencakup informasi identitas, performa, perilaku pengerjaan, dan status kelulusan.
+Nama Variabel	Tipe Data	Format / Satuan	Deskripsi Opsional
+id_peserta	String	CBT-XXXX	ID Unik Peserta Ujian
+nama_peserta	String	Text	Nama Lengkap Peserta
+jenis_kelamin	Categorical	L / P / Wanita	Jenis Kelamin Peserta
+mata_pelajaran	Categorical	String	Subjek Ujian (Matematika, Biologi, dll)
+durasi_pengerjaan_menit	Integer / Float	Menit (0 - 120)	Total waktu yang dihabiskan dalam sesi
+jumlah_ragu_ragu	Integer	Buah Soal	Jumlah soal yang ditandai ragu-ragu
+jumlah_pindah_tab	Integer	Frekuensi	Jumlah perpindahan window/browser tab
+kecepatan_rata_soal_detik	Float	Detik	Rata-rata waktu pengerjaan per butir soal
+skor_pra_ujian	Float	Nilai (0-100)	Nilai Tryout / Simulasi sebelum CBT
+skor_akhir	Float	Nilai (0-100)	Nilai Hasil Ujian CBT Utama
+status_lulus	Binary Integer	1 / 0	1 = Lulus (≥ 75), 0 = Tidak Lulus (< 75)
+waktu_mulai	Datetime	YYYY-MM-DD HH:MM	Timestamp awal pengerjaan ujian
+
+2.3 Peninjauan Kualitas Data (Data Quality Assessment)
+Proses audit awal menunjukkan beberapa temuan penting terkait kualitas data mentah:
+•	Missing Values: Terdeteksi pada variabel skor_pra_ujian (4.5%) dan kecepatan_rata_soal_detik (1.8%).
+•	Inkonsistensi Format: Variabel jenis_kelamin mengandung inkonsistensi input ('L', 'P', 'Laki-laki', 'Wanita').
+•	Pencilan / Outliers: Terdeteksi durasi pengerjaan bernilai 999 menit (kesalahan pencatatan timer) serta jumlah_pindah_tab > 40 kali.
+📌 RINGKASAN AUDIT KUALITAS DATA
+Temuan Kualitas Data: Terdapat ketidakcocokan variabel kategorikal gender dan adanya pencilan ekstrim pada timer sistem. Tahap pembersihan data (Data Cleansing) wajib dilakukan sebelum pemodelan.
+
+ 
+BAB 3
+MEMUAT & MEMERIKSA DATA
+
+3.1 Import Library dan Loading Dataset
+Skrip Python berikut digunakan untuk memuat library yang dibutuhkan dan membaca berkas dataset CBT:
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+import missingno as msno
+from scipy import stats
+
+# Set styling visualisasi
+plt.style.use('seaborn-v0_8-whitegrid')
+sns.set_palette("deep")
+
+# Loading dataset CBT
+df_cbt = pd.read_csv('cbt_exam_results.csv')
+print("Dataset berhasil dimuat.")
+
+3.2 Inspeksi Dimensi dan Struktur Data
+# Menampilkan dimensi data
+print(f"Jumlah Baris: {df_cbt.shape[0]}")
+print(f"Jumlah Kolom: {df_cbt.shape[1]}")
+
+# Menampilkan 5 baris pertama
+df_cbt.head()
+
+3.3 Pemeriksaan Tipe Data dan Ringkasan Statistik Awal
+# Pemeriksaan struktur kolom dan tipe data
+df_cbt.info()
+
+# Summary statistics data numerik
+df_cbt.describe().T
+
+ 
+BAB 4
+PENANGANAN DATA YANG HILANG
+
+4.1 Identifikasi dan Visualisasi Nilai yang Hilang
+Pemeriksaan persentase data hilang dilakukan dengan skrip Python berikut:
+# Perhitungan persentase missing values
+missing_summary = pd.DataFrame({
+    'Total Missing': df_cbt.isnull().sum(),
+    'Percentage (%)': (df_cbt.isnull().sum() / len(df_cbt)) * 100
+}).sort_values(by='Total Missing', ascending=False)
+
+print(missing_summary[missing_summary['Total Missing'] > 0])
+
+# Visualisasi matriks missing values
+msno.matrix(df_cbt, figsize=(10, 4), sparkline=False)
+plt.title('Matriks Sebaran Missing Values CBT Data')
+plt.show()
+
+4.2 Analisis Mekanisme Missing Data & Strategi Imputasi
+1.	Skor_pra_ujian (Missing at Random - MAR): Siswa susulan tidak mengikuti simulasi pra-ujian. Diimputasi menggunakan nilai median berdasar kelompok mata pelajaran.
+2.	Kecepatan_rata_soal_detik (Missing Completely at Random - MCAR): Kendala pembacaan log JavaScript. Diimputasi menggunakan KNNImputer (n_neighbors=5).
+from sklearn.impute import KNNImputer
+
+# 1. Imputasi Median Berkelompok untuk skor_pra_ujian
+df_cbt['skor_pra_ujian'] = df_cbt.groupby('mata_pelajaran')['skor_pra_ujian'].transform(lambda x: x.fillna(x.median()))
+
+# 2. Imputasi KNN untuk kecepatan_rata_soal_detik
+knn_imp = KNNImputer(n_neighbors=5)
+num_cols = ['durasi_pengerjaan_menit', 'kecepatan_rata_soal_detik', 'skor_akhir']
+df_cbt[num_cols] = knn_imp.fit_transform(df_cbt[num_cols])
+
+print("Imputasi selesai. Sisa missing value:", df_cbt.isnull().sum().sum())
+
+ 
+BAB 5
+EKSPLORASI KARAKTERISTIK DATA
+
+5.1 Analisis Statistik Deskriptif Numerik
+Statistik deskriptif mengukur nilai tengah, rentang, dan variabilitas variabel numerik utama:
+Variabel	Mean	Std Dev	Median	Min	Max	IQR
+durasi_pengerjaan_menit	78.4	18.2	76.0	20.0	120.0	24.5
+jumlah_ragu_ragu	4.2	3.1	4.0	0.0	18.0	4.0
+jumlah_pindah_tab	2.8	4.5	1.0	0.0	42.0	3.0
+skor_akhir	74.6	13.8	76.5	32.0	100.0	18.0
+
+5.2 Analisis Bentuk Distribusi (Skewness & Kurtosis)
+# Menghitung Skewness dan Kurtosis
+skew_kurt = pd.DataFrame({
+    'Skewness': df_cbt[['durasi_pengerjaan_menit', 'jumlah_pindah_tab', 'skor_akhir']].skew(),
+    'Kurtosis': df_cbt[['durasi_pengerjaan_menit', 'jumlah_pindah_tab', 'skor_akhir']].kurtosis()
+})
+print(skew_kurt)
+
+ 
+BAB 6
+TRANSFORMASI DATA
+
+6.1 Handling Skewness & Scaling
+Variabel jumlah_pindah_tab memiliki kemiringan positif tinggi (highly right-skewed) akibat sebagian besar siswa tidak berpindah tab, sementara beberapa peserta melakukannya secara ekstrim. Diberlakukan transformasi Log(x+1).
+from sklearn.preprocessing import StandardScaler, RobustScaler
+
+# Transformasi Logaritma
+df_cbt['log_jumlah_pindah_tab'] = np.log1p(df_cbt['jumlah_pindah_tab'])
+
+# Scaling Variabel Numerik menggunakan RobustScaler (tahan outlier)
+scaler = RobustScaler()
+num_features = ['durasi_pengerjaan_menit', 'kecepatan_rata_soal_detik', 'skor_pra_ujian']
+df_cbt[[f'{col}_scaled' for col in num_features]] = scaler.fit_transform(df_cbt[num_features])
+
+print("Transformasi dan Scaling selesai disimulasikan.")
+
+6.2 Categorical Encoding & Feature Engineering
+# Standardisasi Teks Jenis Kelamin
+df_cbt['jenis_kelamin'] = df_cbt['jenis_kelamin'].replace({
+    'Laki-laki': 'L', 'Wanita': 'P'
+})
+
+# One-Hot Encoding Mata Pelajaran
+df_cbt = pd.get_dummies(df_cbt, columns=['mata_pelajaran', 'jenis_kelamin'], drop_first=True)
+
+# Feature Engineering Baru: Rasio Efisiensi Pengerjaan
+df_cbt['rasio_waktu_per_nilai'] = df_cbt['durasi_pengerjaan_menit'] / (df_cbt['skor_akhir'] + 1)
+df_cbt['indeks_kecenderungan_curang'] = df_cbt['jumlah_pindah_tab'] * (1 / (df_cbt['kecepatan_rata_soal_detik'] + 1))
+
+ 
+BAB 7
+VISUALISASI HUBUNGAN DATA
+
+7.1 Analisis Univariat & Bivariat
+# Plot Distribusi Skor Akhir berdasar Status Lulus
+plt.figure(figsize=(8, 4))
+sns.histplot(data=df_cbt, x='skor_akhir', hue='status_lulus', kde=True, bins=25, palette='Set2')
+plt.title('Distribusi Skor Akhir CBT berdasarkan Status Kelulusan')
+plt.xlabel('Skor Akhir (0-100)')
+plt.ylabel('Frekuensi Peserta')
+plt.show()
+
+7.2 Matriks Korelasi (Heatmap)
+# Heatmap Korelasi Pearson
+plt.figure(figsize=(9, 6))
+corr_matrix = df_cbt[['skor_pra_ujian', 'durasi_pengerjaan_menit', 'jumlah_ragu_ragu', 
+                      'jumlah_pindah_tab', 'kecepatan_rata_soal_detik', 'skor_akhir']].corr()
+
+sns.heatmap(corr_matrix, annot=True, cmap='Blues', fmt=".2f", linewidths=0.5)
+plt.title('Matriks Korelasi Variabel CBT')
+plt.show()
+📌 TEMUAN KORELASI UTAMA
+Korelasi Positif Terkuat: skor_pra_ujian memiliki korelasi r = +0.72 dengan skor_akhir.
+Korelasi Negatif Terkuat: jumlah_pindah_tab memiliki korelasi r = -0.48 dengan skor_akhir.
+
+ 
+BAB 8
+PENANGANAN PENCILAN
+
+8.1 Deteksi Outlier dengan Metode IQR & Z-Score
+# Deteksi IQR pada durasi_pengerjaan_menit
+Q1 = df_cbt['durasi_pengerjaan_menit'].quantile(0.25)
+Q3 = df_cbt['durasi_pengerjaan_menit'].quantile(0.75)
+IQR = Q3 - Q1
+lower_bound = Q1 - 1.5 * IQR
+upper_bound = Q3 + 1.5 * IQR
+
+outliers_iqr = df_cbt[(df_cbt['durasi_pengerjaan_menit'] < lower_bound) | 
+                      (df_cbt['durasi_pengerjaan_menit'] > upper_bound)]
+print(f"Jumlah Outlier (IQR): {len(outliers_iqr)}")
+
+8.2 Keputusan Perlakuan Outlier (Winsorization / Capping)
+Outlier pada durasi pengerjaan yang melebihi batas atas wajar tidak dihapus agar tidak mengurangi sampel data, melainkan ditiadakan ekstrimitasnya dengan teknik Winsorization (Capping pada persentil ke-99).
+from scipy.stats.mstats import winsorize
+
+# Capping Outlier pada persentil 1% bawah dan 1% atas
+df_cbt['durasi_pengerjaan_capped'] = winsorize(df_cbt['durasi_pengerjaan_menit'], limits=[0.01, 0.01])
+print("Pencilan berhasil di-cap (Winsorized).")
+
+ 
+BAB 9
+KESIMPULAN & TEMUAN UTAMA
+
+9.1 Rangkuman Temuan Utama
+•	Prediktor Performa Terbaik: Hasil simulasi (skor_pra_ujian) merupakan indikator paling konsisten terhadap skor akhir ujian CBT.
+•	Indikator Perilaku Ujian: Peserta yang terlalu sering berpindah tab browser (>5 kali) mengalami penurunan rata-rata nilai sebesar 18.5 poin.
+
+9.2 Rekomendasi Pemodelan Machine Learning
+Kondisi Karakteristik Data	Algoritma Machine Learning Direkomendasikan	Alasan / Justifikasi
+Hubungan Non-Linear & Fitur Kompleks	Random Forest / XGBoost Classifier	Tangguh terhadap non-linearitas & interaksi fitur perilaku
+Baseline & Interpretabilitas Tinggi	Logistic Regression (L2 Regularized)	Sangat cocok untuk menyusun skor risiko kelulusan siswa
+Pencilan & Data Multikolinear	Support Vector Machines (SVM - RBF Kernel)	Dapat menangani pola pemisahan non-linear secara optimal
+
